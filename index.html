@@ -515,7 +515,7 @@ function cloudPad(x, top, z, { mx = 0, my = 0, mz = 0, speed = 1, crumble = fals
     const b = new THREE.Mesh(sphereGeo, crumble ? crackMat : cloudPadMat); b.position.set(px, -0.35, pz); b.scale.set(0.6, 0.4, 0.6); s.mesh.add(b);
   }
   s.half.x = s.half.z = 1.2; // 장식이 ±1.4까지 보여서 판정도 넓힘 → 작은 Ming이 가장자리에서 허공으로 빠지지 않게
-  const home = s.mesh.position.clone(), prev = new THREE.Vector3(), phase = rand(0, 6);
+  const home = s.mesh.position.clone(), prev = new THREE.Vector3(), phase = x * 1.3 % 6; // 온라인에서 모두 같은 위상이어야 함 (Math.random이면 게스트 화면의 구름 위치가 호스트와 달라 캐릭터가 허공에 뜨거나 빠져 보임)
   const st = { ph: 0, t: 0, stay: 0 }; // 0 그대로 → 1 흔들림 0.6초 → 2 떨어짐 0.8초 → 3 사라짐 3초 → 0 (금 간 구름은 밟자마자, 다른 구름은 오래 밟고 있으면)
   s.delta = new THREE.Vector3(); // 이번 프레임 이동량 → 위에 선 캐릭터를 같이 실어 나름
   traps.push({
@@ -1172,7 +1172,7 @@ function onNet(m) {
   else if (m.t === 'in') {
     const p = netIn[m.seat] ??= {};
     p.x = Math.max(-1, Math.min(1, m.x)); p.z = Math.max(-1, Math.min(1, m.z));
-    p.jump ||= m.j;
+    p.jump = (p.jump || 0) + !!m.j;
     if (m.r && state === 'play') resetSeat(m.seat);
   } else if (m.t === 'left') {
     hangUp(m.seat);
@@ -1229,12 +1229,13 @@ function renderLobby() {
 }
 function takeNet(seat) {
   const p = netIn[seat]; if (!p) return null;
-  const r = { x: p.x, z: p.z, jump: p.jump }; p.jump = false; return r;
+  const r = { x: p.x, z: p.z, jump: p.jump > 0 }; if (p.jump > 0) p.jump--; return r; // 한 프레임에 하나씩 → 같이 도착한 2단 점프도 안 사라짐
 }
 const r3 = v => Math.round(v * 1000) / 1000;
 function sendSnapshot(now) {
   net.send(JSON.stringify({ t: 's', st: state, T: r3(T), el: r3(elapsed(now)), pl: players.map(p => [p.c, p.seat]),
-    c: chars.map(c => [r3(c.pos.x), r3(c.pos.y), r3(c.pos.z), r3(c.vel.x), r3(c.vel.y), r3(c.vel.z), c.ground ? 1 : 0, c.cp, c.deaths, r3(c.sq), r3(c.mesh.scale.x)]),
+    c: chars.map(c => [r3(c.pos.x), r3(c.pos.y), r3(c.pos.z), r3(c.vel.x), r3(c.vel.y), r3(c.vel.z), c.ground ? 1 : 0, c.cp, c.deaths, r3(c.sq), r3(c.mesh.scale.x),
+      ...(c.ground?.delta ? [solids.indexOf(c.ground), r3(c.pos.x - c.ground.mesh.position.x), r3(c.pos.z - c.ground.mesh.position.z)] : [])]), // 움직이는 구름 위면 [구름 번호, 구름 기준 x, z]
     m: movers.map(m => r3(m.t)), p: plates.map(p => +p.pressed | (p.latched ? 2 : 0)), e: netEv,
     k: [r3(crate.s.mesh.position.x), r3(crate.s.mesh.position.y), crate.state, crate.pushers, ROPE.count, ROPE.done ? 1 : 0, r3(ROPE.angle), r3(ROPE.rest), r3(ROPE.speed)],
     tr: traps.map(t => t.get?.() ?? 0) }));
@@ -1263,8 +1264,17 @@ function guestStep(dt) {
   const k = 1 - Math.exp(-dt * 18);
   for (const c of chars) if (c.net) {
     const a = c.net;
-    if (Math.hypot(a[0] - c.pos.x, a[1] - c.pos.y, a[2] - c.pos.z) > 3) c.pos.set(a[0], a[1], a[2]); // 리스폰 등 순간이동
-    else c.pos.lerp(tmpV.set(a[0], a[1], a[2]), k);
+    const g = solids[a[11]];
+    if (g) { // 움직이는 구름 위: 구름 기준 자리만 부드럽게 따라가고 발은 구름 윗면에 딱 붙임 → 보간 지연 때문에 잠기거나 떠 보이지 않게
+      const gp = g.mesh.position;
+      if (c.onCloud !== g) { c.onCloud = g; c.rel = { x: c.pos.x - gp.x, z: c.pos.z - gp.z }; }
+      c.rel.x += (a[12] - c.rel.x) * k; c.rel.z += (a[13] - c.rel.z) * k;
+      c.pos.set(gp.x + c.rel.x, gp.y + g.half.y + c.half.y, gp.z + c.rel.z);
+    } else {
+      c.onCloud = null;
+      if (Math.hypot(a[0] - c.pos.x, a[1] - c.pos.y, a[2] - c.pos.z) > 3) c.pos.set(a[0], a[1], a[2]); // 리스폰 등 순간이동
+      else c.pos.lerp(tmpV.set(a[0], a[1], a[2]), k);
+    }
     c.vel.set(a[3], a[4], a[5]); c.ground = a[6] ? true : null;
     animate(c, dt);
   }
@@ -1349,7 +1359,7 @@ function frame(now) {
   adaptQuality(raw);
   if (state !== 'pause') {
     T += dt;
-    if (role === 'guest') { guestStep(dt); traps.forEach(t => t.step(dt)); }
+    if (role === 'guest') { traps.forEach(t => t.step(dt)); guestStep(dt); } // 구름을 먼저 옮겨야 그 위 캐릭터가 같은 프레임 위치에 붙음
     else {
       chars.forEach(c => c.input = null);
       if (state === 'play') players.forEach((p, i) => {
