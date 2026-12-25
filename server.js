@@ -76,7 +76,9 @@ wss.on('connection', (ws, req) => {
     if (m.t === 'create' && !room) {
       room = { code: newCode(), host: ws, guests: new Map(), started: false }; seat = 0;
       rooms.set(room.code, room);
-      send(ws, { t: 'created', code: room.code, url: PUBLIC_URL, lan: lanUrls() });
+      // 내부 IP는 로컬로 접속했을 때만 알려 준다 (화면에서도 그때만 씀)
+      const local = /^(localhost|127(\.\d+){3}|\[::1\])(:\d+)?$/.test(req.headers.host);
+      send(ws, { t: 'created', code: room.code, url: PUBLIC_URL, lan: local ? lanUrls() : [] });
     } else if (m.t === 'join' && !room) {
       if (who.bad >= MAX_BAD_CODES_PER_MIN) return send(ws, { t: 'err', msg: '너무 많이 시도했어요. 1분 뒤에 다시 해 주세요' });
       const r = typeof m.code === 'string' && rooms.get(m.code.toUpperCase());

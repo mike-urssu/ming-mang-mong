@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { request } from 'node:http';
+import { networkInterfaces } from 'node:os';
 import WebSocket from 'ws';
 
 const PORT = 3941;
@@ -15,8 +16,8 @@ before(async () => {
 after(() => srv.kill());
 
 const get = path => new Promise((ok, no) => request({ port: PORT, path }, r => { r.resume(); ok(r); }).on('error', no).end());
-async function open(ip) {
-  const ws = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { 'cf-connecting-ip': ip } });
+async function open(ip, headers) {
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { 'cf-connecting-ip': ip, ...headers } });
   const inbox = [], waiting = [];
   ws.on('message', d => { const m = JSON.parse(d); waiting.length ? waiting.shift()(m) : inbox.push(m); });
   ws.next = () => inbox.length ? Promise.resolve(inbox.shift()) : new Promise(r => waiting.push(r));
@@ -54,6 +55,21 @@ test('이상한 메시지에도 죽지 않고, 호스트는 정해진 메시지�
   host.close();
   assert.equal((await guest.next()).t, 'closed');
   guest.close();
+});
+
+test('내부 IP는 로컬로 접속했을 때만 알려 준다', async () => {
+  const lanFor = async host => {
+    const ws = await open('4.4.4.4', { host });
+    ws.say({ t: 'create' });
+    const { lan } = await ws.next();
+    ws.close();
+    return lan;
+  };
+  const expected = Object.values(networkInterfaces()).flat()
+    .filter(a => a.family === 'IPv4' && !a.internal).map(a => `http://${a.address}:${PORT}`);
+  for (const h of ['localhost', '127.0.0.1', '[::1]']) assert.deepEqual(await lanFor(`${h}:${PORT}`), expected);
+  assert.deepEqual(await lanFor('ming-mang-mong.jjoon.cloud'), []);
+  assert.deepEqual(await lanFor('localhost.example.com'), []);
 });
 
 test('방 코드를 계속 틀리면 막는다', async () => {
