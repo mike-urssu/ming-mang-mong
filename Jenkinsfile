@@ -15,9 +15,9 @@ pipeline {
         buildDiscarder(logRotator(numToKeepStr: '20'))
     }
 
-    // Jenkins is only reachable inside the tailnet, so GitHub cannot send webhooks.
+    // GitHub calls the Jenkins webhook on every push.
     triggers {
-        pollSCM('H/5 * * * *')
+        githubPush()
     }
 
     environment {
