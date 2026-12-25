@@ -78,6 +78,9 @@ wss.on('connection', ws => {
   });
 });
 
+// Cloudflare가 조용한 연결을 끊지 않도록 30초마다 신호를 보낸다 (응답은 브라우저가 알아서 함)
+setInterval(() => wss.clients.forEach(c => c.ping()), 30_000);
+
 server.listen(PORT, () => {
   console.log(`Ming Mang Mong 서버 실행 중 → http://localhost:${PORT}`);
   if (PUBLIC_URL) console.log(`  초대 링크 주소 → ${PUBLIC_URL}`);
