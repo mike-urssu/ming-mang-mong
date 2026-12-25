@@ -1,13 +1,11 @@
-// Pipeline job on main: build the image on the Mac agent, push it to GHCR, deploy it to the server over SSH.
+// Pipeline job on main: build the image on the Mac agent, push it to GHCR, then point the GitOps repo at the new tag.
+// Argo CD on the Mac mini k3s cluster picks the change up and deploys it.
 //
 // Jenkins setup (shared with the other projects):
 //   - Agent labelled 'macbook' runs Docker.
 //   - Credentials:
 //       ghcr-credentials : Username/Password = GitHub user + classic PAT with write:packages
-//       deploy-ssh-key   : SSH private key for the deploy server
-//   - Global property DEPLOY_HOST: user@host of the deploy server.
-//   - Optional environment DEPLOY_PORT: SSH port of the deploy server (defaults to 22).
-// The deploy server pulls with its own read-only GHCR login and has the 'proxy' network Traefik watches.
+//       gitops-token     : Username/Password = GitHub user + fine-grained PAT, homelab-gitops only, Contents read/write
 pipeline {
     agent { label 'macbook' }
 
@@ -17,9 +15,15 @@ pipeline {
         buildDiscarder(logRotator(numToKeepStr: '20'))
     }
 
+    // Jenkins is only reachable inside the tailnet, so GitHub cannot send webhooks.
+    triggers {
+        pollSCM('H/5 * * * *')
+    }
+
     environment {
         IMAGE = 'ghcr.io/mike-urssu/ming-mang-mong'
-        DEPLOY_DIR = '/opt/projects/ming-mang-mong'
+        GITOPS_REPO = 'https://github.com/mike-urssu/homelab-gitops.git'
+        GITOPS_FILE = 'projects/ming-mang-mong/kustomization.yaml'
     }
 
     stages {
@@ -46,36 +50,35 @@ pipeline {
             }
         }
 
+        // Points the GitOps repo at this build's image; Argo CD rolls it out. Reverting that commit is a rollback.
         stage('Deploy') {
             steps {
-                sshagent(credentials: ['deploy-ssh-key']) {
-                    // Pins the server to this build's tag, so a rollback is just an older IMAGE_TAG in release.env.
+                withCredentials([gitUsernamePassword(credentialsId: 'gitops-token')]) {
                     sh '''
-                        PORT="${DEPLOY_PORT:-22}"
-                        SSH="ssh -p $PORT -o StrictHostKeyChecking=accept-new $DEPLOY_HOST"
-                        COMPOSE="docker compose --env-file release.env"
-
-                        $SSH "mkdir -p $DEPLOY_DIR"
-                        scp -P "$PORT" -o StrictHostKeyChecking=accept-new compose.yaml "$DEPLOY_HOST:$DEPLOY_DIR/compose.yaml"
-                        printf 'IMAGE_TAG=%s\\n' "$GIT_COMMIT" | $SSH "cat > $DEPLOY_DIR/release.env"
-                        $SSH "cd $DEPLOY_DIR && $COMPOSE pull && $COMPOSE up -d && docker image prune -af"
+                        set -eu
+                        WORK="$(mktemp -d)"
+                        trap 'rm -rf "$WORK"' EXIT
+                        # The daemon agent cannot open the login keychain, so skip the macOS credential helper.
+                        git -c credential.helper= clone -q --depth 1 --branch main "$GITOPS_REPO" "$WORK"
+                        cd "$WORK"
+                        sed "s/^\\( *newTag:\\).*/\\1 $GIT_COMMIT/" "$GITOPS_FILE" > "$GITOPS_FILE.new"
+                        mv "$GITOPS_FILE.new" "$GITOPS_FILE"
+                        grep -q "newTag: $GIT_COMMIT" "$GITOPS_FILE"
+                        if git diff --quiet; then
+                            echo "already on $GIT_COMMIT"
+                            exit 0
+                        fi
+                        git -c user.name=jenkins -c user.email=jenkins@localhost \\
+                            commit -qam "ming-mang-mong: $GIT_COMMIT"
+                        for i in 1 2 3; do
+                            git -c credential.helper= push -q origin HEAD:main && exit 0
+                            git -c credential.helper= -c user.name=jenkins -c user.email=jenkins@localhost \\
+                                pull -q --rebase origin main
+                        done
+                        echo "could not push to the GitOps repo"
+                        exit 1
                     '''
                 }
-            }
-        }
-
-        // Goes through Traefik, so it also checks the route and the certificate.
-        stage('Verify') {
-            steps {
-                sh '''
-                    for i in $(seq 1 30); do
-                        code=$(curl -s -o /dev/null -w "%{http_code}" https://ming-mang-mong.jjoon.cloud/)
-                        [ "$code" = "200" ] && exit 0
-                        sleep 2
-                    done
-                    echo "app did not become ready (last status: $code)"
-                    exit 1
-                '''
             }
         }
     }
