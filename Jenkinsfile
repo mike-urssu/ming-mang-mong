@@ -43,6 +43,9 @@ pipeline {
                         ln -s "$HOME/.docker/cli-plugins" "$DOCKER_CONFIG/cli-plugins" # buildx
                         echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
                         docker build --pull --platform linux/arm64 -t "$IMAGE:$GIT_COMMIT" -t "$IMAGE:latest" .
+                        # Test the exact image before pushing it. The test file is not in the image, so pass it on stdin.
+                        docker run --rm -i --user root "$IMAGE:$GIT_COMMIT" \\
+                            sh -c 'cat > server.test.js && node --test' < server.test.js
                         docker push "$IMAGE:$GIT_COMMIT"
                         docker push "$IMAGE:latest"
                     '''
